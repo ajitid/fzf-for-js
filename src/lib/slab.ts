@@ -1,3 +1,5 @@
+// `i16` and `i32` must not overlap in memory (as views of one ArrayBuffer could), algo fns write to
+// both of them in a single call
 export interface Slab {
   i16: Int16Array;
   i32: Int32Array;

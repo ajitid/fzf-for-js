@@ -34,6 +34,7 @@
     "test": "jest",
     "test:watch": "jest --watch -o",
     "test:cov": "jest --coverage",
+    "bench": "node scripts/bench.js",
     "format": "prettier --write ."
   },
   "===== BUILD =====": "",

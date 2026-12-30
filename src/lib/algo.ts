@@ -125,11 +125,11 @@ function charClassOfNonAscii(rune: Rune): Char {
     return Char.Lower;
   } else if (char !== char.toLowerCase()) {
     return Char.Upper;
-  } else if (char.match(/\p{Number}/gu) !== null) {
+  } else if (/\p{Number}/u.test(char)) {
     // from https://stackoverflow.com/a/60827177/7683365 and
     // https://stackoverflow.com/questions/14891129/regular-expression-pl-and-pn
     return Char.Number;
-  } else if (char.match(/\p{Letter}/gu) !== null) {
+  } else if (/\p{Letter}/u.test(char)) {
     return Char.Letter;
   }
 
@@ -180,35 +180,29 @@ export type AlgoFn = (
 ) => [Result, Set<number> | null];
 
 function trySkip(input: Rune[], caseSensitive: boolean, char: Rune, from: number): number {
-  let rest = input.slice(from);
-  let idx = rest.indexOf(char);
-  if (idx === 0) {
+  const idx = input.indexOf(char, from);
+  if (idx === from) {
     return from;
   }
 
   if (!caseSensitive && char >= SMALL_A_RUNE && char <= SMALL_Z_RUNE) {
-    if (idx > 0) {
-      rest = rest.slice(0, idx);
-    }
+    const end = idx > 0 ? idx : input.length;
 
     // convert ascii lower to upper by subtracting 32 (a -> A)
     // and then checking if it is present in str
-    const uidx = rest.indexOf(char - 32);
-    if (uidx >= 0) {
-      idx = uidx;
+    for (let uidx = from; uidx < end; uidx++) {
+      if (input[uidx] === char - 32) {
+        return uidx;
+      }
     }
   }
 
-  if (idx < 0) {
-    return -1;
-  }
-
-  return from + idx;
+  return idx;
 }
 
 function isAscii(runes: Rune[]) {
-  for (const rune of runes) {
-    if (rune >= 128) {
+  for (let i = 0; i < runes.length; i++) {
+    if (runes[i] >= 128) {
       return false;
     }
   }
@@ -310,7 +304,8 @@ export const fuzzyMatchV2: AlgoFn = (
     C0sub = C0.subarray(idx).subarray(0, Tsub.length),
     Bsub = B.subarray(idx).subarray(0, Tsub.length);
 
-  for (let [off, char] of Tsub.entries()) {
+  for (let off = 0; off < Tsub.length; off++) {
+    let char = Tsub[off];
     let charClass: Char | null = null;
 
     if (char <= MAX_ASCII) {
@@ -393,20 +388,10 @@ export const fuzzyMatchV2: AlgoFn = (
   const width = lastIdx - f0 + 1;
   let H: Int16Array | null = null;
   [offset16, H] = alloc16(offset16, slab, width * M);
-  {
-    const toCopy = H0.subarray(f0, lastIdx + 1);
-    for (const [i, v] of toCopy.entries()) {
-      H[i] = v;
-    }
-  }
+  H.set(H0.subarray(f0, lastIdx + 1));
 
   let [, C] = alloc16(offset16, slab, width * M);
-  {
-    const toCopy = C0.subarray(f0, lastIdx + 1);
-    for (const [i, v] of toCopy.entries()) {
-      C[i] = v;
-    }
-  }
+  C.set(C0.subarray(f0, lastIdx + 1));
 
   const Fsub = F.subarray(1);
   // TODO Psub too needs to needs to be subarray-ed not slice-d but
@@ -414,38 +399,36 @@ export const fuzzyMatchV2: AlgoFn = (
   // it is fine for now
   const Psub = pattern.slice(1).slice(0, Fsub.length);
 
-  for (const [off, f] of Fsub.entries()) {
+  for (let off = 0; off < Fsub.length; off++) {
     // int32 -> int conversion needed in other lang for `f` to use
+    const f = Fsub[off];
 
     let inGap = false;
     const pchar = Psub[off],
       pidx = off + 1,
       row = pidx * width,
-      Tsub = T.subarray(f, lastIdx + 1),
-      Bsub = B.subarray(f).subarray(0, Tsub.length),
-      Csub = C.subarray(row + f - f0).subarray(0, Tsub.length),
-      Cdiag = C.subarray(row + f - f0 - 1 - width).subarray(0, Tsub.length),
-      Hsub = H.subarray(row + f - f0).subarray(0, Tsub.length),
-      Hdiag = H.subarray(row + f - f0 - 1 - width).subarray(0, Tsub.length),
-      Hleft = H.subarray(row + f - f0 - 1).subarray(0, Tsub.length);
-    Hleft[0] = 0;
+      // Go code creates slices here (Hsub, Hdiag, Hleft and the same for C). To avoid creating
+      // subarrays for every pattern char, we add these offsets to `col` to index H and C directly.
+      sub = row - f0,
+      diag = row - f0 - 1 - width,
+      left = row - f0 - 1;
+    H[left + f] = 0;
 
-    for (const [off, char] of Tsub.entries()) {
-      const col = off + f;
+    for (let col = f; col <= lastIdx; col++) {
       let s1: Int16 = 0,
         s2: Int16 = 0,
         consecutive: Int16 = 0;
 
       if (inGap) {
-        s2 = Hleft[off] + SCORE_GAP_EXTENTION;
+        s2 = H[left + col] + SCORE_GAP_EXTENTION;
       } else {
-        s2 = Hleft[off] + SCORE_GAP_START;
+        s2 = H[left + col] + SCORE_GAP_START;
       }
 
-      if (pchar === char) {
-        s1 = Hdiag[off] + SCORE_MATCH;
-        let b = Bsub[off];
-        consecutive = Cdiag[off] + 1;
+      if (pchar === T[col]) {
+        s1 = H[diag + col] + SCORE_MATCH;
+        let b = B[col];
+        consecutive = C[diag + col] + 1;
 
         if (b === BONUS_BOUNDARY) {
           consecutive = 1;
@@ -455,13 +438,13 @@ export const fuzzyMatchV2: AlgoFn = (
         }
 
         if (s1 + b < s2) {
-          s1 += Bsub[off];
+          s1 += B[col];
           consecutive = 0;
         } else {
           s1 += b;
         }
       }
-      Csub[off] = consecutive;
+      C[sub + col] = consecutive;
 
       inGap = s1 < s2;
       const score = maxInt16(maxInt16(s1, s2), 0);
@@ -469,7 +452,7 @@ export const fuzzyMatchV2: AlgoFn = (
         maxScore = score;
         maxScorePos = col;
       }
-      Hsub[off] = score;
+      H[sub + col] = score;
     }
   }
 
